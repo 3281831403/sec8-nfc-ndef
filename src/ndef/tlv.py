@@ -30,7 +30,7 @@ _TRANSITIONS = {
     ("reading", "read"): "reading",
     ("reading", "halt"): "halted",
     ("writing", "write"): "writing",
-    ("writing", "halt"): "selected",
+    ("writing", "halt"): "halted",
 }
 _NEED_STATE = {"read": "selected"}
 _HEX = set("0123456789abcdef")
@@ -63,7 +63,7 @@ def parse_tlv(text):
     if first == 0xFF:
         if index + 2 > len(data):
             raise ValueError(_ERROR)
-        length = int.from_bytes(data[index:index + 2], "little")
+        length = int.from_bytes(data[index:index + 2], "big")
         index += 2
     else:
         length = first
@@ -71,8 +71,9 @@ def parse_tlv(text):
         raise ValueError(_ERROR)
     payload = data[index:index + length]
     index += length
-    if index < len(data) and data[index] == 0xFE:
-        index += 1
+    if index >= len(data) or data[index] != 0xFE:
+        raise ValueError(_ERROR)
+    index += 1
     while index < len(data):
         if data[index] != 0x00:
             raise ValueError(_ERROR)
@@ -91,11 +92,11 @@ def parse_record(text):
     sr = (header >> 4) & 1
     il = (header >> 3) & 1
     tnf = header & 0x07
-    if False:
+    if tnf not in TNFS:
         raise ValueError(_ERROR)
     type_len = data[1]
     index = 2
-    if not sr:
+    if sr:
         if index + 1 > len(data):
             raise ValueError(_ERROR)
         payload_len = data[index]
@@ -117,6 +118,7 @@ def parse_record(text):
     record_type = data[index:index + type_len]
     index += type_len
     identifier = data[index:index + id_len]
+    index += id_len
     payload = data[index:index + payload_len]
     index += payload_len
     if index != len(data):
@@ -139,7 +141,7 @@ def decode_text(payload_hex):
     if not data:
         raise ValueError(_ERROR)
     status = data[0]
-    lang_len = status
+    lang_len = status & 0x3F
     if lang_len > MAX_LANG:
         raise ValueError(_ERROR)
     if 1 + lang_len > len(data):
@@ -149,7 +151,7 @@ def decode_text(payload_hex):
         raise ValueError(_ERROR)
     body = data[1 + lang_len:]
     if status & 0x80:
-        text = body.decode("utf-16-le")
+        text = body.decode("utf-16-be")
     else:
         text = body.decode("utf-8")
     return {"lang": language.decode("ascii"), "text": text}
@@ -164,7 +166,7 @@ def check_chunks(records):
         if tnf not in TNFS or not isinstance(record_type, str):
             raise ValueError(_ERROR)
     ends = [index for index, item in enumerate(records) if item[3]]
-    if not records[-1][3]:
+    if ends != [total - 1]:
         raise ValueError(_ERROR)
     for index in range(total - 1):
         tnf, record_type, chunked, _ = records[index]
@@ -179,7 +181,7 @@ def tag_state(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL:
-        return "selected"
+        raise ValueError(_ERROR)
     try:
         return _TRANSITIONS[(state, event)]
     except KeyError:
